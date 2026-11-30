@@ -1,71 +1,50 @@
-import secrets
-from fastapi import FastAPI, Header, HTTPException, Depends, status
+import hashlib
+import hmac
+import json
+from fastapi import Request, HTTPException
 from app.config import settings
-from app.sync_db import get_sync_db
-from app.tasks import schedule_stale_alumni_outreach, poll_linkedin_inboxes
-
-app = FastAPI(title="Project Envoy - Control API")
+from app.tasks import process_inbound_reply
 
 
-def verify_admin(x_admin_password: str = Header(...)):
-    """Dependency that validates the admin password using constant-time comparison."""
-    if not secrets.compare_digest(x_admin_password, settings.ADMIN_PASSWORD):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid admin password",
-        )
+def _verify_unipile_signature(raw_body: bytes, sig_header: str | None) -> bool:
+    if not settings.UNIPILE_WEBHOOK_SECRET:
+        return True
+    if not sig_header:
+        return False
+
+    parts = dict(item.split("=", 1) for item in sig_header.split(",") if "=" in item)
+    timestamp, received_sig = parts.get("t"), parts.get("v0")
+    if not timestamp or not received_sig:
+        return False
+
+    signed_payload = f"{timestamp}.{raw_body.decode('utf-8')}".encode("utf-8")
+    expected = hmac.new(
+        settings.UNIPILE_WEBHOOK_SECRET.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(expected, received_sig)
 
 
-@app.get("/health")
-def health_check():
-    """Verifies API and PostgreSQL connectivity."""
-    try:
-        with get_sync_db() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1;")
-        return {"status": "healthy", "database": "connected"}
-    except Exception:
-        raise HTTPException(status_code=503, detail="Database health check failed")
+@app.post("/webhooks/unipile/messages")
+async def unipile_message_webhook(request: Request):
+    raw_body = await request.body()
+    if not _verify_unipile_signature(raw_body, request.headers.get("unipile-signature")):
+        raise HTTPException(status_code=401, detail="Invalid Unipile signature")
 
+    event = json.loads(raw_body)
+    if event.get("type") != "message.new":
+        return {"received": True}
 
-@app.get("/stats", dependencies=[Depends(verify_admin)])
-def get_pipeline_stats():
-    """Returns live counts of alumni statuses and LinkedIn account pool health."""
-    with get_sync_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT verification_status, COUNT(*) FROM alumni GROUP BY verification_status;"
-            )
-            alumni_stats = dict(cur.fetchall())
+    payload = event.get("payload") or {}
+    if payload.get("is_sender") is True:
+        return {"received": True}
 
-            cur.execute(
-                "SELECT status, COUNT(*) FROM linkedin_accounts GROUP BY status;"
-            )
-            account_stats = dict(cur.fetchall())
+    text = (payload.get("text") or "").strip()
+    sender = payload.get("sender") or {}
+    sender_id = sender.get("attendee_provider_id") or payload.get("sender_id") or ""
 
-    return {
-        "alumni": alumni_stats,
-        "linkedin_accounts": account_stats,
-    }
+    if text and sender_id:
+        process_inbound_reply.delay(sender_provider_id=sender_id, reply_text=text)
 
-
-@app.post(
-    "/admin/trigger-outreach",
-    status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(verify_admin)],
-)
-def trigger_outreach_now():
-    """Manually triggers the nightly stale-alumni batch (useful for testing)."""
-    task = schedule_stale_alumni_outreach.delay()
-    return {"status": "queued", "task_id": task.id}
-
-
-@app.post(
-    "/admin/trigger-poll",
-    status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(verify_admin)],
-)
-def trigger_inbox_poll_now():
-    """Manually triggers the hourly LinkedIn inbox scraper."""
-    task = poll_linkedin_inboxes.delay()
-    return {"status": "queued", "task_id": task.id}
+    return {"received": True}
