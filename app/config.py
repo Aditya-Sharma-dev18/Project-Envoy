@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     # Optional Alerting (Leave blank to disable)
     TELEGRAM_BOT_TOKEN: Optional[str] = None
     TELEGRAM_CHAT_ID: Optional[str] = None
+    UNIPILE_BASE_URL: str = "https://api.unipile.com/v2"
+    UNIPILE_API_KEY: str = ""
+    UNIPILE_WEBHOOK_SECRET: str = ""  
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

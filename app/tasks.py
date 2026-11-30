@@ -256,7 +256,7 @@ def _process_single_reply(reply: dict):
                       AND verification_status IN ('CONTACTED', 'OUTREACH_QUEUED')
                     LIMIT 1
                     """,
-                    (f"%{reply_slug}%",),
+                    (f"%/in/{reply_slug}%",),
                 )
                 row = cur.fetchone()
                 if not row:
