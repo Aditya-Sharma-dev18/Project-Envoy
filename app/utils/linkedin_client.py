@@ -47,24 +47,38 @@ def _check_response(resp: httpx.Response) -> dict:
     return data
 
 
+def _parse_headline(headline: str | None) -> tuple[str | None, str | None]:
+    if not headline:
+        return None, None
+    for sep in (" at ", " @ "):
+        if sep in headline:
+            role, company = headline.split(sep, 1)
+            return role.strip(), company.split("|")[0].strip()
+    return headline.strip(), headline.strip()
+
+
 def get_linkedin_profile_unipile(account_id: str, profile_url: str) -> dict:
     slug = extract_profile_slug(profile_url)
-    url = f"{settings.UNIPILE_BASE_URL.rstrip('/')}/users/{slug}"
-    params = {"account_id": account_id, "linkedin_sections": "experience"}
+    url = f"{settings.UNIPILE_BASE_URL.rstrip('/')}/{account_id}/users/{slug}"
 
     with httpx.Client(timeout=30.0) as client:
-        resp = client.get(url, headers=_headers(), params=params)
+        resp = client.get(url, headers=_headers())
         data = _check_response(resp)
 
     experiences = data.get("work_experience") or []
     current_exp = experiences[0] if experiences else {}
+    specifics = data.get("specifics") or {}
+
+    headline = data.get("description") or data.get("headline")
+    parsed_role, parsed_company = _parse_headline(headline)
 
     return {
-        "provider_id": data.get("provider_id"),
-        "current_company": current_exp.get("company") or data.get("company"),
-        "current_designation": current_exp.get("position") or data.get("headline"),
+        "provider_id": data.get("id") or data.get("provider_id"),
+        "current_company": current_exp.get("company") or data.get("company") or parsed_company,
+        "current_designation": current_exp.get("position") or parsed_role,
         "current_location": data.get("location"),
-        "is_connected": data.get("network_distance") == "FIRST_DEGREE"
+        "is_connected": specifics.get("network_distance") == "FIRST_DEGREE"
+        or data.get("network_distance") == "FIRST_DEGREE"
         or bool(data.get("is_relationship")),
     }
 
@@ -80,10 +94,9 @@ def send_message_unipile(
     with httpx.Client(timeout=30.0) as client:
         if is_connected:
             resp = client.post(
-                f"{base}/chats",
+                f"{base}/{account_id}/chats",
                 headers=_headers(),
                 data={
-                    "account_id": account_id,
                     "attendees_ids": provider_id,
                     "text": message_text,
                 },
@@ -92,10 +105,9 @@ def send_message_unipile(
             return "SENT_DM"
 
         resp = client.post(
-            f"{base}/users/invite",
+            f"{base}/{account_id}/users/invite",
             headers={**_headers(), "content-type": "application/json"},
             json={
-                "account_id": account_id,
                 "provider_id": provider_id,
                 "message": message_text[:300],
             },

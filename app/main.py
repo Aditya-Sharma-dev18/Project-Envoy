@@ -1,9 +1,11 @@
 import hashlib
 import hmac
 import json
-from fastapi import Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException
 from app.config import settings
 from app.tasks import process_inbound_reply
+
+app = FastAPI(title="Project Envoy")
 
 
 def _verify_unipile_signature(raw_body: bytes, sig_header: str | None) -> bool:
@@ -24,6 +26,11 @@ def _verify_unipile_signature(raw_body: bytes, sig_header: str | None) -> bool:
         hashlib.sha256,
     ).hexdigest()
     return hmac.compare_digest(expected, received_sig)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 
 @app.post("/webhooks/unipile/messages")
