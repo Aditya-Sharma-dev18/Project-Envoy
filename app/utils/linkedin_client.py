@@ -82,7 +82,6 @@ def get_linkedin_profile_unipile(account_id: str, profile_url: str) -> dict:
         or bool(data.get("is_relationship")),
     }
 
-
 def send_message_unipile(
     account_id: str,
     provider_id: str,
@@ -90,6 +89,31 @@ def send_message_unipile(
     is_connected: bool = False,
 ) -> str:
     base = settings.UNIPILE_BASE_URL.rstrip("/")
+    json_headers = {**_headers(), "content-type": "application/json"}
+
+    with httpx.Client(timeout=30.0) as client:
+        if is_connected:
+            resp = client.post(
+                f"{base}/{account_id}/chats/send",
+                headers=json_headers,
+                json={
+                    "users_ids": provider_id,
+                    "text": message_text,
+                },
+            )
+            _check_response(resp)
+            return "SENT_DM"
+
+        resp = client.post(
+            f"{base}/{account_id}/users/me/relation-requests",
+            headers=json_headers,
+            json={
+                "user_id": provider_id,
+                "message": message_text[:300],
+            },
+        )
+        _check_response(resp)
+        return "SENT_CONNECT_NOTE"
 
     with httpx.Client(timeout=30.0) as client:
         if is_connected:
